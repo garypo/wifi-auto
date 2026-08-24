@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """
 Handler for JudWiFi (Judiciary WiFi) captive portal.
-The portal at https://wifi1.judiciary.hk:20000/login accepts anonymous
-access with a simple POST form submission. No username/password needed
-when anonymous=ENABLE.
+
+The JudWiFi portal is a Cisco IOS captive portal (not the legacy
+wifi1.judiciary.hk login). The flow is:
+
+1. HTTP probe to any external URL -> the Cisco IOS HTTP server returns a
+   "JudWiFi Service" page (title "JudWiFi Service") with an Accept button.
+2. The Accept button's submitAction() sets buttonClicked=4 and submits the
+   form to the redirect URL (https://virtual.judiciary.hk/login.html?...).
+3. POST buttonClicked=4&redirect_url=<url>&err_flag=0 to that URL accepts
+   the terms and enables Internet access.
 """
 
 import logging
@@ -19,115 +26,102 @@ logger = logging.getLogger(__name__)
 
 @register_handler
 class JudWiFiHandler(BasePortalHandler):
-    """Handler for JudWiFi captive portal."""
+    """Handler for JudWiFi (Cisco IOS) captive portal."""
 
     name = "judwifi"
 
-    PORTAL_LOGIN_URL = "https://wifi1.judiciary.hk:20000/login"
     PORTAL_TITLE = "JudWiFi Service"
     PROBE_URL = "http://1.1.1.1/"
+    # The Cisco IOS portal redirects here for the accept form.
+    LOGIN_URL = "https://virtual.judiciary.hk/login.html"
 
     def detect(self) -> bool:
         """Check if we're on a JudWiFi captive portal."""
         try:
             result = subprocess.run(
                 ['curl', '-s', '--connect-timeout', '10',
-                 self.PROBE_URL],
+                 '-D', '-', '-o', '/dev/null', self.PROBE_URL],
                 capture_output=True, text=True, timeout=15
             )
-            body = result.stdout
-            if 'judiciary.hk' in body or 'JudWiFi' in body:
-                logger.info("JudWiFi portal detected")
+            headers = result.stdout.lower()
+            if 'judiciary.hk' in headers or 'virtual.judiciary' in headers:
+                logger.info("JudWiFi portal detected (redirect)")
+                return True
+            # Also check the body for the Cisco IOS portal signature
+            result2 = subprocess.run(
+                ['curl', '-s', '--connect-timeout', '10', self.PROBE_URL],
+                capture_output=True, text=True, timeout=15
+            )
+            if 'JudWiFi' in result2.stdout or 'buttonClicked' in result2.stdout:
+                logger.info("JudWiFi portal detected (body)")
                 return True
         except Exception as e:
             logger.debug(f"Detect error: {e}")
         return False
 
+    def _get_redirect_url(self) -> Optional[str]:
+        """Get the portal redirect URL from the HTTP probe Location header."""
+        for attempt in range(3):
+            try:
+                result = subprocess.run(
+                    ['curl', '-s', '--connect-timeout', '10',
+                     '-D', '-', '-o', '/dev/null', self.PROBE_URL],
+                    capture_output=True, text=True, timeout=15
+                )
+                match = re.search(r'Location:\s*(\S+)',
+                                  result.stdout, re.IGNORECASE)
+                if match:
+                    return match.group(1).strip()
+            except Exception as e:
+                logger.debug(f"Get redirect attempt {attempt+1}: {e}")
+            time.sleep(2)
+        return None
+
     def handle(self) -> bool:
         """Handle the JudWiFi captive portal."""
         logger.info("Handling JudWiFi captive portal...")
 
-        # Step 1: Get the HTTP response body (JudWiFi uses meta-refresh, not
-        # Location header, so we need the body to detect the portal)
-        try:
-            result = subprocess.run(
-                ['curl', '-s', '--connect-timeout', '10', self.PROBE_URL],
-                capture_output=True, text=True, timeout=15
-            )
-            body = result.stdout
-        except Exception as e:
-            logger.error(f"Failed to probe: {e}")
-            return False
-
-        # Check if we're actually behind a portal
-        if 'judiciary.hk' not in body and 'JudWiFi' not in body:
-            # Maybe already authenticated
-            from connectivity import ConnectivityChecker
-            checker = ConnectivityChecker(iface=self.iface)
-            if checker.has_internet():
-                logger.info("Already online, no portal handling needed")
-                return True
-            logger.error("No JudWiFi portal detected")
-            return False
-
-        # Extract the RedirectUrl from the meta refresh in the body
-        redirect_url = ""
-        match = re.search(
-            r'URL=(https?://[^\s">]+)', body, re.IGNORECASE
-        )
-        if match:
-            portal_url = match.group(1)
-            parsed = urllib.parse.urlparse(portal_url)
-            params = urllib.parse.parse_qs(parsed.query)
-            redirect_url = params.get('RedirectUrl', [''])[0]
-
+        # Step 1: Get the redirect URL (the accept form location)
+        redirect_url = self._get_redirect_url()
         if not redirect_url:
-            redirect_url = self.PROBE_URL
+            # Fall back to the known login URL
+            redirect_url = self.LOGIN_URL
+            logger.info(f"No redirect found, using {redirect_url}")
 
-        logger.info(f"RedirectUrl: {redirect_url}")
+        logger.info(f"Portal URL: {redirect_url[:100]}")
 
-        # Step 2: POST to the login URL with anonymous access
+        # Step 2: POST the accept action (buttonClicked=4)
+        # The Cisco IOS portal accepts terms via a POST with buttonClicked=4.
         post_data = urllib.parse.urlencode({
-            'username': 'John',
-            'password': 'P@ssw0rd',
-            'RedirectUrl': redirect_url,
-            'anonymous': 'ENABLE',
-            'anonymousurl': 'www.judiciary.hk',
-            'checkbox': 'on',
-            'checkbox1': 'on',
-            'accesscode': '',
+            'buttonClicked': '4',
+            'redirect_url': self.PROBE_URL,
+            'err_flag': '0',
         })
 
-        logger.info(f"Submitting login to {self.PORTAL_LOGIN_URL}")
-
+        logger.info(f"Submitting accept to {redirect_url[:100]}")
         try:
             result = subprocess.run(
                 ['curl', '-s', '--connect-timeout', '10', '-k',
                  '-X', 'POST',
                  '-H', 'Content-Type: application/x-www-form-urlencoded',
                  '-d', post_data,
-                 self.PORTAL_LOGIN_URL],
-                capture_output=True, text=True, timeout=15
+                 redirect_url],
+                capture_output=True, text=True, timeout=20
             )
-            logger.debug(f"Login response: {result.stdout[:200]}")
+            logger.debug(f"Accept response: {result.stdout[:200]}")
         except Exception as e:
-            logger.error(f"Login POST failed: {e}")
+            logger.error(f"Accept POST failed: {e}")
             return False
 
-        # Step 3: Verify connectivity
-        time.sleep(3)
+        # Step 3: Verify connectivity (poll, provisioning can be slow)
         from connectivity import ConnectivityChecker
         checker = ConnectivityChecker(iface=self.iface)
-        if checker.has_internet():
-            logger.info("JudWiFi portal handled successfully!")
-            return True
-
-        # Wait for provisioning
-        logger.info("Waiting for portal provisioning...")
-        time.sleep(5)
-        if checker.has_internet():
-            logger.info("Internet available after provisioning delay")
-            return True
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if checker.has_internet():
+                logger.info("JudWiFi portal handled successfully!")
+                return True
+            time.sleep(3)
 
         logger.warning("Portal handled but no Internet connectivity")
         return False

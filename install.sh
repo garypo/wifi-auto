@@ -66,6 +66,7 @@ cp handlers/__init__.py "$INSTALL_DIR/handlers/"
 cp handlers/base.py "$INSTALL_DIR/handlers/"
 cp handlers/judwifi.py "$INSTALL_DIR/handlers/"
 cp handlers/wifi_hk.py "$INSTALL_DIR/handlers/"
+cp handlers/wifi_hk_csl.py "$INSTALL_DIR/handlers/"
 cp handlers/generic_accept.py "$INSTALL_DIR/handlers/"
 cp handlers/login_portal.py "$INSTALL_DIR/handlers/"
 
