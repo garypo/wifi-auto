@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Local environment / secrets
+.env
+*.local.yaml
+
+# Logs
+*.log
+
+# Captured portal artifacts (analysis data, not source)
+captures/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

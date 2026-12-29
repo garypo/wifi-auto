@@ -175,6 +175,11 @@ with `eth` or `eno`/`enp`.
   headless Chrome/Selenium if available.
 - `generic_accept`: Generic handler for portals with accept/agree forms.
 - `login_portal`: Handler for portals requiring username/password.
+- `cmhk_landing`: Wi-Fi.HK via CMHK portal ("Agree and Connect" flow on
+  the govwifihotspot platform). Note the SSID is broadcast with a leading
+  space (and, on some APs, embedded zero-width characters) — the daemon
+  normalises SSIDs for matching, but config entries should keep the
+  leading space: `" Wi-Fi.HK via CMHK"`.
 
 ## Usage
 
@@ -222,6 +227,57 @@ tail -f /var/log/wifi-auto.log    # View log file
 4. On success, returns to monitoring mode. On failure, tries the next
    hotspot, then waits and retries.
 
+## Debugging a New Hotspot (portal_debug.py)
+
+When a hotspot changes its portal page (or a new hotspot needs a handler),
+use `portal_debug.py` to analyse the portal remotely and iterate on the
+handling script. Because connecting to the target hotspot drops the SSH
+transport, run the tool **detached**:
+
+```bash
+# 1. Analyse the new portal (auto-restores the original connection)
+sudo nohup python3 /opt/wifi-auto/portal_debug.py capture \
+    --hotspot "NewSSID" -c /opt/wifi-auto/config.yaml \
+    > /tmp/portal_debug.log 2>&1 &
+
+# 2. Wait ~2 minutes, reconnect (restore verification guarantees Internet),
+#    then fetch the artifacts
+scp user@machine:/var/lib/wifi-auto/portal_debug/NewSSID/<timestamp>/* .
+#    -> screenshot.png / source_*.html / cookies.json / meta.json /
+#       redirect_url.txt
+
+# 3. Amend the handler, then test it live
+sudo nohup python3 /opt/wifi-auto/portal_debug.py apply \
+    --hotspot "NewSSID" --handler newhandler \
+    -c /opt/wifi-auto/config.yaml \
+    > /tmp/portal_debug.log 2>&1 &
+
+# 4. Check the outcome once reconnected
+cat /run/wifi-auto/portal_debug.status     # done / failed + artifact path
+```
+
+Sub-commands:
+
+| Command | Behaviour |
+|---------|-----------|
+| `capture --hotspot SSID [--psk P] [--handler NAME]` | Connects to the target, discovers the portal redirect, and saves two page snapshots (screenshot, full DOM, iframes, cookies) plus a second look after a delay. Add `--handler` to also run a handler against the live portal — on failure the post-failure portal state is captured too. Then restores the original connection. |
+| `apply --hotspot SSID [--handler NAME]` | Connects and runs the (amended) handler, verifies Internet. On success it **stays connected** (SSH keeps working; add the hotspot to config.yaml and restart the service). On failure it saves fresh artifacts and restores the original connection. |
+| `restore [--ssid X]` | Manual safety door if an iteration was interrupted. |
+
+Details:
+
+- While the tool runs it writes `/run/wifi-auto/busy`; **the daemon stands
+  down while the file exists** (no checks, scans, or connections) and
+  resumes automatically when it is removed. No need to stop the service.
+- The original connection (hotspot + wired gateway route) is snapshotted
+  first and restored in a `finally` block with Internet verification, so a
+  crashing capture cannot strand the machine.
+- Restore order: original hotspot → recorded wired gateway → configured
+  hotspots in priority order.
+- Artifacts land in `/var/lib/wifi-auto/portal_debug/<SSID>/<timestamp>/`;
+  if Chrome/Selenium is not installed, `capture` degrades to HTTP-only
+  artifacts (redirect URL and page source without screenshot).
+
 ## Testing Without Losing Wired Internet
 
 To test WiFi connectivity while the machine is also connected via Ethernet:
@@ -243,6 +299,7 @@ wifi-auto/
   connector.py         # WiFi connection module (wpa_supplicant/wpa_cli/dhcpcd)
   connectivity.py      # Internet connectivity checker (HTTP/DNS/ICMP)
   netmgr.py            # Network routing manager (ip route)
+  portal_debug.py      # Captive portal capture/onboarding tool for new hotspots
   utils.py             # System tool path resolver (handles /usr/sbin not in PATH)
   config.yaml          # Configuration file
   requirements.txt     # Python dependencies
@@ -255,6 +312,7 @@ wifi-auto/
     wifi_hk.py         # Wi-Fi.HK portal handler
     generic_accept.py  # Generic accept-terms handler
     login_portal.py    # Login portal handler
+    cmhk_landing.py    # Wi-Fi.HK via CMHK portal handler
 ```
 
 ## Adding Custom Portal Handlers

@@ -18,13 +18,18 @@ from typing import Optional, List, Dict
 # Add project directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from scanner import WifiScanner, WifiNetwork
+from scanner import WifiScanner, WifiNetwork, normalize_ssid
 from connector import WifiConnector
 from connectivity import ConnectivityChecker
 from netmgr import NetworkManager
 from handlers.base import get_handler, list_handlers, register_handler
 
 logger = logging.getLogger("wifi-auto")
+
+# Lock file written by portal_debug.py while it works on the interface.
+# The daemon stands down completely while this file exists and resumes
+# automatically once it is removed. See portal_debug.py.
+DEBUG_LOCK_PATH = "/run/wifi-auto/busy"
 
 
 class WifiAutoConnect:
@@ -85,6 +90,7 @@ class WifiAutoConnect:
         self._connected_ssid: Optional[str] = None
         self._last_scan = 0.0
         self._scan_cache: List[WifiNetwork] = []
+        self._lock_announced = False
 
         # Install signal handlers
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -202,6 +208,9 @@ class WifiAutoConnect:
                                ) -> List[tuple]:
         """
         Find configured hotspots that are available in the scan results.
+        Matches SSID exactly first; falls back to a normalised comparison
+        (ignoring zero-width characters and surrounding whitespace), as
+        some public hotspots broadcast SSIDs with invisible filler.
         Returns list of (hotspot_config, WifiNetwork) tuples, sorted by priority.
         """
         matches = []
@@ -211,6 +220,14 @@ class WifiAutoConnect:
                 if net.ssid == ssid:
                     matches.append((hotspot, net))
                     break
+            else:
+                target = normalize_ssid(ssid)
+                for net in networks:
+                    if target and normalize_ssid(net.ssid) == target:
+                        logger.info(f"Fuzzy SSID match: configured "
+                                    f"{ssid!r} -> scanned {net.ssid!r}")
+                        matches.append((hotspot, net))
+                        break
 
         logger.info(f"Found {len(matches)} matching hotspots "
                     f"out of {len(self.hotspots)} configured")
@@ -363,6 +380,21 @@ class WifiAutoConnect:
 
         while self._running:
             try:
+                # Stand down completely while portal_debug.py owns the
+                # interface (no checks, scans or connections)
+                if os.path.exists(DEBUG_LOCK_PATH):
+                    if not self._lock_announced:
+                        logger.info(f"{DEBUG_LOCK_PATH} exists — a "
+                                    f"portal_debug run is active, standing "
+                                    f"down...")
+                        self._lock_announced = True
+                    time.sleep(check_interval)
+                    continue
+                if self._lock_announced:
+                    logger.info("portal_debug finished, resuming normal "
+                                "operation")
+                    self._lock_announced = False
+
                 # Check current connectivity
                 has_internet = self.check_internet()
 
@@ -403,6 +435,11 @@ class WifiAutoConnect:
 
     def run_once(self):
         """Run a single check-and-connect cycle (for testing)."""
+        if os.path.exists(DEBUG_LOCK_PATH):
+            logger.warning("portal_debug run in progress, skipping "
+                           "check cycle")
+            return False
+
         logger.info("Running single check-and-connect cycle...")
 
         has_internet = self.check_internet()

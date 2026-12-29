@@ -16,6 +16,22 @@ from utils import get_iw, get_ip, get_rfkill
 logger = logging.getLogger(__name__)
 
 
+def normalize_ssid(ssid: str) -> str:
+    """
+    Normalise an SSID for comparison. Public SSIDs sometimes carry
+    invisible filler (e.g. ' Wi\\u200b-Fi.HK' with a zero-width space or
+    padding spaces), which makes exact matching fail. Removes
+    zero-width/format characters and surrounding whitespace, casefolds.
+    """
+    invisible = {
+        '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff',
+        '\u00a0', '\u2007',            # NBSP / figurespace
+    }
+    return ''.join(
+        ch for ch in (ssid or '') if ch not in invisible
+    ).strip().casefold()
+
+
 @dataclass
 class WifiNetwork:
     ssid: str
@@ -201,9 +217,23 @@ class WifiScanner:
             logger.debug(f"  {n.ssid}: {n.signal}dBm, {n.security}")
         return result
 
+    @staticmethod
+    def _unescape_ssid(ssid: str) -> str:
+        """Decode iw's \\xNN escapes (e.g. SSIDs containing zero-width or
+        padding characters like ' Wi\\u200b-Fi.HK')."""
+        if '\\x' not in ssid:
+            return ssid
+        try:
+            return re.sub(r'\\x([0-9a-fA-F]{2})',
+                          lambda m: bytes([int(m.group(1), 16)]).decode(
+                              'utf-8', errors='ignore'),
+                          ssid)
+        except Exception:
+            return ssid
+
     def _make_network(self, data: dict) -> Optional[WifiNetwork]:
         """Create a WifiNetwork from parsed scan data."""
-        ssid = data.get('ssid', '')
+        ssid = self._unescape_ssid(data.get('ssid', ''))
         if not ssid or ssid == '\\x00':
             return None
 
