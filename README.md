@@ -53,10 +53,15 @@ them manually:
 
 ### Optional packages (for portal handlers)
 
-| Package | Purpose |
-|---|---|
-| `chromium` (snap or Chrome for Testing) | Wi-Fi.HK portal handler fallback (headless Chrome via Selenium) |
-| `selenium` (Python) | Selenium WebDriver for Chrome-based portal handling |
+| Package | Debian/Ubuntu package name | Purpose |
+|---|---|---|
+| Google Chrome / chromium / Chrome for Testing | various | Chrome binary for headless portal handling |
+| chromedriver | n/a (manual or `update-chromedriver.sh`) | WebDriver bridge for Selenium |
+| selenium | `python3-selenium` (or `pip3 install selenium`) | Headless Chrome portal handling (`wifi_hk`, `cmhk_landing`) and `portal_debug.py` screenshots |
+
+The install script installs `python3-selenium` (falling back to pip).
+Handlers degrade gracefully without it: non-Chrome portal paths and
+HTTP-only `portal_debug` captures still work.
 
 ### User requirements
 

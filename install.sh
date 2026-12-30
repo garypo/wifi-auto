@@ -47,6 +47,21 @@ apt-get install -y iproute2
 # iputils-ping provides 'ping' for ICMP connectivity checks
 apt-get install -y iputils-ping || true
 
+# Optional: Selenium for Chrome-based portal handlers (wifi_hk,
+# cmhk_landing) and portal_debug.py page captures. Also needs a Chrome
+# binary + chromedriver (e.g. google-chrome, chromium or Chrome for
+# Testing) - see README "Optional packages" if not already present.
+apt-get install -y python3-selenium || true
+if ! python3 -c "import selenium" 2>/dev/null; then
+    pip3 install --quiet selenium || true
+fi
+if python3 -c "import selenium" 2>/dev/null; then
+    echo "  selenium: installed (Chrome-based portal handling available)"
+else
+    echo "  WARNING: selenium missing - Chrome-based portal handlers and"
+    echo "  portal_debug screenshots will not work (HTTP-only mode)"
+fi
+
 echo "System packages installed."
 echo ""
 
@@ -61,18 +76,26 @@ cp connector.py "$INSTALL_DIR/"
 cp connectivity.py "$INSTALL_DIR/"
 cp netmgr.py "$INSTALL_DIR/"
 cp utils.py "$INSTALL_DIR/"
-cp config.yaml "$INSTALL_DIR/"
+cp portal_debug.py "$INSTALL_DIR/"
+if [ -f "$INSTALL_DIR/config.yaml" ]; then
+    # Never overwrite a configured config on reinstall
+    cp config.yaml "$INSTALL_DIR/config.yaml.new"
+    echo "  Existing config.yaml kept; new default written to config.yaml.new"
+else
+    cp config.yaml "$INSTALL_DIR/"
+fi
 cp handlers/__init__.py "$INSTALL_DIR/handlers/"
 cp handlers/base.py "$INSTALL_DIR/handlers/"
 cp handlers/judwifi.py "$INSTALL_DIR/handlers/"
 cp handlers/wifi_hk.py "$INSTALL_DIR/handlers/"
 cp handlers/wifi_hk_csl.py "$INSTALL_DIR/handlers/"
+cp handlers/cmhk_landing.py "$INSTALL_DIR/handlers/"
 cp handlers/generic_accept.py "$INSTALL_DIR/handlers/"
 cp handlers/login_portal.py "$INSTALL_DIR/handlers/"
 
 # Set permissions
-chmod +x "$INSTALL_DIR/main.py"
-chmod 644 "$INSTALL_DIR/config.yaml"
+chmod +x "$INSTALL_DIR/main.py" "$INSTALL_DIR/portal_debug.py"
+chmod 644 "$INSTALL_DIR/config.yaml" 2>/dev/null || true
 
 echo ""
 echo "Files installed to $INSTALL_DIR"
